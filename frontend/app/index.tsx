@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
@@ -22,29 +22,193 @@ interface AudioFile {
   uri: string;
 }
 
-export default function AudioPlayer() {
-  const [audioFiles, setAudioFiles] = useState<AudioFile[]>([]);
-  const [currentTrack, setCurrentTrack] = useState<AudioFile | null>(null);
-  const [isLoading, setIsLoading] = useState(false);
-  const [volume, setVolume] = useState(1.0);
+// Separate Player component that gets re-created when track changes
+function AudioPlayerControls({ 
+  track, 
+  volume,
+  onVolumeChange,
+  onNext,
+  onPrevious,
+  onStop,
+}: {
+  track: AudioFile;
+  volume: number;
+  onVolumeChange: (v: number) => void;
+  onNext: () => void;
+  onPrevious: () => void;
+  onStop: () => void;
+}) {
+  const player = useAudioPlayer(track.uri);
+  const status = useAudioPlayerStatus(player);
+  
   const [isSeeking, setIsSeeking] = useState(false);
   const [seekPosition, setSeekPosition] = useState(0);
+  const [isLoading, setIsLoading] = useState(true);
 
-  // Initialize audio player with a placeholder
-  const player = useAudioPlayer(currentTrack?.uri || '');
-  const status = useAudioPlayerStatus(player);
+  // Auto play when loaded
+  useEffect(() => {
+    if (player && status?.isLoaded) {
+      player.play();
+      setIsLoading(false);
+    }
+  }, [status?.isLoaded]);
+
+  // Update volume
+  useEffect(() => {
+    if (player) {
+      player.volume = volume;
+    }
+  }, [volume, player]);
+
+  // Handle track completion
+  useEffect(() => {
+    if (status?.didJustFinish) {
+      onNext();
+    }
+  }, [status?.didJustFinish]);
+
+  const togglePlayPause = () => {
+    if (!player) return;
+    if (status?.playing) {
+      player.pause();
+    } else {
+      player.play();
+    }
+  };
+
+  const handleStop = () => {
+    if (player) {
+      player.pause();
+      player.seekTo(0);
+    }
+    onStop();
+  };
+
+  const seekTo = (value: number) => {
+    if (player) {
+      player.seekTo(value);
+    }
+  };
+
+  const formatTime = (seconds: number) => {
+    const totalSeconds = Math.floor(seconds);
+    const minutes = Math.floor(totalSeconds / 60);
+    const secs = totalSeconds % 60;
+    return `${minutes}:${secs.toString().padStart(2, '0')}`;
+  };
+
+  const position = isSeeking ? seekPosition : (status?.currentTime || 0);
+  const duration = status?.duration || 0;
+  const isPlaying = status?.playing || false;
+
+  return (
+    <View style={styles.playerContainer}>
+      {/* Now Playing Info */}
+      <View style={styles.nowPlaying}>
+        <View style={styles.albumArt}>
+          <Ionicons name="disc" size={40} color="#1DB954" />
+        </View>
+        <View style={styles.nowPlayingInfo}>
+          <Text style={styles.nowPlayingTitle} numberOfLines={1}>
+            {track.name}
+          </Text>
+          <Text style={styles.nowPlayingArtist}>
+            {formatTime(position)} / {formatTime(duration)}
+          </Text>
+        </View>
+      </View>
+
+      {/* Progress Bar */}
+      <View style={styles.progressContainer}>
+        <Slider
+          style={styles.progressSlider}
+          value={position}
+          minimumValue={0}
+          maximumValue={duration || 1}
+          minimumTrackTintColor="#1DB954"
+          maximumTrackTintColor="#404040"
+          thumbTintColor="#1DB954"
+          onSlidingStart={() => setIsSeeking(true)}
+          onSlidingComplete={(value) => {
+            setIsSeeking(false);
+            seekTo(value);
+          }}
+          onValueChange={(value) => {
+            if (isSeeking) {
+              setSeekPosition(value);
+            }
+          }}
+        />
+      </View>
+
+      {/* Playback Controls */}
+      <View style={styles.controls}>
+        <TouchableOpacity
+          style={styles.controlButton}
+          onPress={onPrevious}
+        >
+          <Ionicons name="play-skip-back" size={32} color="#FFF" />
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={styles.playButton}
+          onPress={togglePlayPause}
+          disabled={isLoading}
+        >
+          {isLoading ? (
+            <ActivityIndicator size="large" color="#000" />
+          ) : (
+            <Ionicons
+              name={isPlaying ? 'pause' : 'play'}
+              size={40}
+              color="#000"
+            />
+          )}
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={styles.controlButton}
+          onPress={onNext}
+        >
+          <Ionicons name="play-skip-forward" size={32} color="#FFF" />
+        </TouchableOpacity>
+      </View>
+
+      {/* Volume Control */}
+      <View style={styles.volumeContainer}>
+        <Ionicons name="volume-low" size={20} color="#B3B3B3" />
+        <Slider
+          style={styles.volumeSlider}
+          value={volume}
+          minimumValue={0}
+          maximumValue={1}
+          minimumTrackTintColor="#1DB954"
+          maximumTrackTintColor="#404040"
+          thumbTintColor="#FFF"
+          onValueChange={onVolumeChange}
+        />
+        <Ionicons name="volume-high" size={20} color="#B3B3B3" />
+      </View>
+
+      {/* Stop Button */}
+      <TouchableOpacity style={styles.stopButton} onPress={handleStop}>
+        <Ionicons name="stop" size={20} color="#B3B3B3" />
+        <Text style={styles.stopButtonText}>Stop</Text>
+      </TouchableOpacity>
+    </View>
+  );
+}
+
+export default function AudioPlayer() {
+  const [audioFiles, setAudioFiles] = useState<AudioFile[]>([]);
+  const [currentTrackIndex, setCurrentTrackIndex] = useState<number | null>(null);
+  const [volume, setVolume] = useState(1.0);
+  const [playerKey, setPlayerKey] = useState(0);
 
   // Configure audio mode on mount
   useEffect(() => {
     setupAudio();
   }, []);
-
-  // Update volume when player or volume changes
-  useEffect(() => {
-    if (player && currentTrack) {
-      player.volume = volume;
-    }
-  }, [volume, player, currentTrack]);
 
   const setupAudio = async () => {
     try {
@@ -57,12 +221,7 @@ export default function AudioPlayer() {
     }
   };
 
-  // Handle track completion
-  useEffect(() => {
-    if (status?.didJustFinish && currentTrack) {
-      playNextTrack();
-    }
-  }, [status?.didJustFinish]);
+  const currentTrack = currentTrackIndex !== null ? audioFiles[currentTrackIndex] : null;
 
   const pickAudioFiles = async () => {
     try {
@@ -87,119 +246,60 @@ export default function AudioPlayer() {
     }
   };
 
-  const loadAndPlayTrack = async (track: AudioFile) => {
-    try {
-      setIsLoading(true);
-      setCurrentTrack(track);
-      
-      // The player will automatically update with the new URI
-      // We need to wait a bit for the player to initialize with new source
-      setTimeout(() => {
-        if (player) {
-          player.play();
-        }
-        setIsLoading(false);
-      }, 100);
-    } catch (error) {
-      console.error('Error loading track:', error);
-      Alert.alert('Error', 'Failed to play this audio file. The format may not be supported.');
-      setIsLoading(false);
-    }
-  };
-
-  const togglePlayPause = () => {
-    if (!player || !currentTrack) return;
-
-    try {
-      if (status?.playing) {
-        player.pause();
-      } else {
-        player.play();
-      }
-    } catch (error) {
-      console.error('Error toggling playback:', error);
-    }
-  };
-
-  const stopPlayback = () => {
-    if (!player || !currentTrack) return;
-
-    try {
-      player.pause();
-      player.seekTo(0);
-    } catch (error) {
-      console.error('Error stopping playback:', error);
-    }
-  };
-
-  const seekTo = (value: number) => {
-    if (!player || !currentTrack) return;
-
-    try {
-      player.seekTo(value);
-    } catch (error) {
-      console.error('Error seeking:', error);
-    }
-  };
-
-  const changeVolume = (value: number) => {
-    setVolume(value);
-    if (player && currentTrack) {
-      try {
-        player.volume = value;
-      } catch (error) {
-        console.error('Error changing volume:', error);
-      }
-    }
+  const loadAndPlayTrack = (index: number) => {
+    setCurrentTrackIndex(index);
+    setPlayerKey(prev => prev + 1); // Force re-create player
   };
 
   const playNextTrack = () => {
-    if (!currentTrack || audioFiles.length === 0) return;
-
-    const currentIndex = audioFiles.findIndex((f) => f.id === currentTrack.id);
-    const nextIndex = (currentIndex + 1) % audioFiles.length;
-    loadAndPlayTrack(audioFiles[nextIndex]);
+    if (audioFiles.length === 0) return;
+    const nextIndex = currentTrackIndex !== null 
+      ? (currentTrackIndex + 1) % audioFiles.length 
+      : 0;
+    loadAndPlayTrack(nextIndex);
   };
 
   const playPreviousTrack = () => {
-    if (!currentTrack || audioFiles.length === 0) return;
+    if (audioFiles.length === 0) return;
+    const prevIndex = currentTrackIndex !== null
+      ? (currentTrackIndex === 0 ? audioFiles.length - 1 : currentTrackIndex - 1)
+      : audioFiles.length - 1;
+    loadAndPlayTrack(prevIndex);
+  };
 
-    const currentIndex = audioFiles.findIndex((f) => f.id === currentTrack.id);
-    const prevIndex = currentIndex === 0 ? audioFiles.length - 1 : currentIndex - 1;
-    loadAndPlayTrack(audioFiles[prevIndex]);
+  const stopPlayback = () => {
+    // Keep track selected but stop playback
+    setPlayerKey(prev => prev + 1);
   };
 
   const removeTrack = (trackId: string) => {
-    if (currentTrack?.id === trackId) {
-      stopPlayback();
-      setCurrentTrack(null);
+    const trackIndex = audioFiles.findIndex(f => f.id === trackId);
+    
+    if (currentTrackIndex !== null) {
+      if (trackIndex === currentTrackIndex) {
+        // Stop if removing current track
+        setCurrentTrackIndex(null);
+      } else if (trackIndex < currentTrackIndex) {
+        // Adjust index if removing a track before current
+        setCurrentTrackIndex(prev => prev !== null ? prev - 1 : null);
+      }
     }
+    
     setAudioFiles((prev) => prev.filter((f) => f.id !== trackId));
   };
 
-  const formatTime = (seconds: number) => {
-    const totalSeconds = Math.floor(seconds);
-    const minutes = Math.floor(totalSeconds / 60);
-    const secs = totalSeconds % 60;
-    return `${minutes}:${secs.toString().padStart(2, '0')}`;
-  };
-
-  const position = isSeeking ? seekPosition : (status?.currentTime || 0);
-  const duration = status?.duration || 0;
-  const isPlaying = status?.playing || false;
-
-  const renderTrackItem = ({ item }: { item: AudioFile }) => {
-    const isCurrentTrack = currentTrack?.id === item.id;
+  const renderTrackItem = ({ item, index }: { item: AudioFile; index: number }) => {
+    const isCurrentTrack = currentTrackIndex === index;
 
     return (
       <TouchableOpacity
         style={[styles.trackItem, isCurrentTrack && styles.trackItemActive]}
-        onPress={() => loadAndPlayTrack(item)}
+        onPress={() => loadAndPlayTrack(index)}
         activeOpacity={0.7}
       >
         <View style={styles.trackIconContainer}>
           <Ionicons
-            name={isCurrentTrack && isPlaying ? 'musical-notes' : 'musical-note'}
+            name={isCurrentTrack ? 'musical-notes' : 'musical-note'}
             size={24}
             color={isCurrentTrack ? '#1DB954' : '#B3B3B3'}
           />
@@ -256,107 +356,25 @@ export default function AudioPlayer() {
           data={audioFiles}
           renderItem={renderTrackItem}
           keyExtractor={(item) => item.id}
-          contentContainerStyle={styles.trackList}
+          contentContainerStyle={[
+            styles.trackList,
+            currentTrack && { paddingBottom: 280 }
+          ]}
           showsVerticalScrollIndicator={false}
         />
       )}
 
       {/* Player Controls */}
       {currentTrack && (
-        <View style={styles.playerContainer}>
-          {/* Now Playing Info */}
-          <View style={styles.nowPlaying}>
-            <View style={styles.albumArt}>
-              <Ionicons name="disc" size={40} color="#1DB954" />
-            </View>
-            <View style={styles.nowPlayingInfo}>
-              <Text style={styles.nowPlayingTitle} numberOfLines={1}>
-                {currentTrack.name}
-              </Text>
-              <Text style={styles.nowPlayingArtist}>
-                {formatTime(position)} / {formatTime(duration)}
-              </Text>
-            </View>
-          </View>
-
-          {/* Progress Bar */}
-          <View style={styles.progressContainer}>
-            <Slider
-              style={styles.progressSlider}
-              value={position}
-              minimumValue={0}
-              maximumValue={duration || 1}
-              minimumTrackTintColor="#1DB954"
-              maximumTrackTintColor="#404040"
-              thumbTintColor="#1DB954"
-              onSlidingStart={() => setIsSeeking(true)}
-              onSlidingComplete={(value) => {
-                setIsSeeking(false);
-                seekTo(value);
-              }}
-              onValueChange={(value) => {
-                if (isSeeking) {
-                  setSeekPosition(value);
-                }
-              }}
-            />
-          </View>
-
-          {/* Playback Controls */}
-          <View style={styles.controls}>
-            <TouchableOpacity
-              style={styles.controlButton}
-              onPress={playPreviousTrack}
-            >
-              <Ionicons name="play-skip-back" size={32} color="#FFF" />
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={styles.playButton}
-              onPress={togglePlayPause}
-              disabled={isLoading}
-            >
-              {isLoading ? (
-                <ActivityIndicator size="large" color="#000" />
-              ) : (
-                <Ionicons
-                  name={isPlaying ? 'pause' : 'play'}
-                  size={40}
-                  color="#000"
-                />
-              )}
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={styles.controlButton}
-              onPress={playNextTrack}
-            >
-              <Ionicons name="play-skip-forward" size={32} color="#FFF" />
-            </TouchableOpacity>
-          </View>
-
-          {/* Volume Control */}
-          <View style={styles.volumeContainer}>
-            <Ionicons name="volume-low" size={20} color="#B3B3B3" />
-            <Slider
-              style={styles.volumeSlider}
-              value={volume}
-              minimumValue={0}
-              maximumValue={1}
-              minimumTrackTintColor="#1DB954"
-              maximumTrackTintColor="#404040"
-              thumbTintColor="#FFF"
-              onValueChange={changeVolume}
-            />
-            <Ionicons name="volume-high" size={20} color="#B3B3B3" />
-          </View>
-
-          {/* Stop Button */}
-          <TouchableOpacity style={styles.stopButton} onPress={stopPlayback}>
-            <Ionicons name="stop" size={20} color="#B3B3B3" />
-            <Text style={styles.stopButtonText}>Stop</Text>
-          </TouchableOpacity>
-        </View>
+        <AudioPlayerControls
+          key={`${currentTrack.id}-${playerKey}`}
+          track={currentTrack}
+          volume={volume}
+          onVolumeChange={setVolume}
+          onNext={playNextTrack}
+          onPrevious={playPreviousTrack}
+          onStop={stopPlayback}
+        />
       )}
     </SafeAreaView>
   );
@@ -463,13 +481,16 @@ const styles = StyleSheet.create({
     padding: 8,
   },
   playerContainer: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
     backgroundColor: '#181818',
     borderTopLeftRadius: 20,
     borderTopRightRadius: 20,
     paddingHorizontal: 20,
     paddingTop: 20,
     paddingBottom: Platform.OS === 'ios' ? 34 : 20,
-    elevation: 20,
   },
   nowPlaying: {
     flexDirection: 'row',
