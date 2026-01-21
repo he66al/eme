@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   View,
   Text,
@@ -11,7 +11,7 @@ import {
   Platform,
   ActivityIndicator,
 } from 'react-native';
-import { Audio, AVPlaybackStatus } from 'expo-av';
+import { useAudioPlayer, useAudioPlayerStatus, AudioModule } from 'expo-audio';
 import * as DocumentPicker from 'expo-document-picker';
 import Slider from '@react-native-community/slider';
 import { Ionicons } from '@expo/vector-icons';
@@ -20,55 +20,49 @@ interface AudioFile {
   id: string;
   name: string;
   uri: string;
-  duration?: number;
 }
 
 export default function AudioPlayer() {
   const [audioFiles, setAudioFiles] = useState<AudioFile[]>([]);
   const [currentTrack, setCurrentTrack] = useState<AudioFile | null>(null);
-  const [sound, setSound] = useState<Audio.Sound | null>(null);
-  const [isPlaying, setIsPlaying] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
-  const [position, setPosition] = useState(0);
-  const [duration, setDuration] = useState(0);
   const [volume, setVolume] = useState(1.0);
   const [isSeeking, setIsSeeking] = useState(false);
-  
-  const positionRef = useRef(position);
-  positionRef.current = position;
+  const [seekPosition, setSeekPosition] = useState(0);
+
+  // Initialize audio player with a placeholder
+  const player = useAudioPlayer(currentTrack?.uri || '');
+  const status = useAudioPlayerStatus(player);
 
   // Configure audio mode on mount
   useEffect(() => {
     setupAudio();
-    return () => {
-      if (sound) {
-        sound.unloadAsync();
-      }
-    };
   }, []);
+
+  // Update volume when player or volume changes
+  useEffect(() => {
+    if (player && currentTrack) {
+      player.volume = volume;
+    }
+  }, [volume, player, currentTrack]);
 
   const setupAudio = async () => {
     try {
-      await Audio.setAudioModeAsync({
-        allowsRecordingIOS: false,
-        staysActiveInBackground: true,
-        playsInSilentModeIOS: true,
-        shouldDuckAndroid: true,
-        playThroughEarpieceAndroid: false,
+      await AudioModule.setAudioModeAsync({
+        playsInSilentMode: true,
+        shouldPlayInBackground: true,
       });
     } catch (error) {
       console.error('Error setting up audio:', error);
     }
   };
 
-  // Cleanup sound when component unmounts or track changes
+  // Handle track completion
   useEffect(() => {
-    return () => {
-      if (sound) {
-        sound.unloadAsync();
-      }
-    };
-  }, [sound]);
+    if (status?.didJustFinish && currentTrack) {
+      playNextTrack();
+    }
+  }, [status?.didJustFinish]);
 
   const pickAudioFiles = async () => {
     try {
@@ -93,128 +87,106 @@ export default function AudioPlayer() {
     }
   };
 
-  const onPlaybackStatusUpdate = useCallback((status: AVPlaybackStatus) => {
-    if (status.isLoaded) {
-      if (!isSeeking) {
-        setPosition(status.positionMillis);
-      }
-      setDuration(status.durationMillis || 0);
-      setIsPlaying(status.isPlaying);
-
-      // Auto-play next track when current one finishes
-      if (status.didJustFinish) {
-        playNextTrack();
-      }
-    }
-  }, [isSeeking, audioFiles, currentTrack]);
-
   const loadAndPlayTrack = async (track: AudioFile) => {
     try {
       setIsLoading(true);
-
-      // Unload previous sound
-      if (sound) {
-        await sound.unloadAsync();
-      }
-
-      const { sound: newSound } = await Audio.Sound.createAsync(
-        { uri: track.uri },
-        { shouldPlay: true, volume },
-        onPlaybackStatusUpdate
-      );
-
-      setSound(newSound);
       setCurrentTrack(track);
-      setIsPlaying(true);
+      
+      // The player will automatically update with the new URI
+      // We need to wait a bit for the player to initialize with new source
+      setTimeout(() => {
+        if (player) {
+          player.play();
+        }
+        setIsLoading(false);
+      }, 100);
     } catch (error) {
       console.error('Error loading track:', error);
       Alert.alert('Error', 'Failed to play this audio file. The format may not be supported.');
-    } finally {
       setIsLoading(false);
     }
   };
 
-  const togglePlayPause = async () => {
-    if (!sound) return;
+  const togglePlayPause = () => {
+    if (!player || !currentTrack) return;
 
     try {
-      if (isPlaying) {
-        await sound.pauseAsync();
+      if (status?.playing) {
+        player.pause();
       } else {
-        await sound.playAsync();
+        player.play();
       }
     } catch (error) {
       console.error('Error toggling playback:', error);
     }
   };
 
-  const stopPlayback = async () => {
-    if (!sound) return;
+  const stopPlayback = () => {
+    if (!player || !currentTrack) return;
 
     try {
-      await sound.stopAsync();
-      await sound.setPositionAsync(0);
-      setPosition(0);
+      player.pause();
+      player.seekTo(0);
     } catch (error) {
       console.error('Error stopping playback:', error);
     }
   };
 
-  const seekTo = async (value: number) => {
-    if (!sound) return;
+  const seekTo = (value: number) => {
+    if (!player || !currentTrack) return;
 
     try {
-      await sound.setPositionAsync(value);
+      player.seekTo(value);
     } catch (error) {
       console.error('Error seeking:', error);
     }
   };
 
-  const changeVolume = async (value: number) => {
+  const changeVolume = (value: number) => {
     setVolume(value);
-    if (sound) {
+    if (player && currentTrack) {
       try {
-        await sound.setVolumeAsync(value);
+        player.volume = value;
       } catch (error) {
         console.error('Error changing volume:', error);
       }
     }
   };
 
-  const playNextTrack = async () => {
+  const playNextTrack = () => {
     if (!currentTrack || audioFiles.length === 0) return;
 
     const currentIndex = audioFiles.findIndex((f) => f.id === currentTrack.id);
     const nextIndex = (currentIndex + 1) % audioFiles.length;
-    await loadAndPlayTrack(audioFiles[nextIndex]);
+    loadAndPlayTrack(audioFiles[nextIndex]);
   };
 
-  const playPreviousTrack = async () => {
+  const playPreviousTrack = () => {
     if (!currentTrack || audioFiles.length === 0) return;
 
     const currentIndex = audioFiles.findIndex((f) => f.id === currentTrack.id);
     const prevIndex = currentIndex === 0 ? audioFiles.length - 1 : currentIndex - 1;
-    await loadAndPlayTrack(audioFiles[prevIndex]);
+    loadAndPlayTrack(audioFiles[prevIndex]);
   };
 
   const removeTrack = (trackId: string) => {
     if (currentTrack?.id === trackId) {
       stopPlayback();
       setCurrentTrack(null);
-      if (sound) {
-        sound.unloadAsync();
-        setSound(null);
-      }
     }
     setAudioFiles((prev) => prev.filter((f) => f.id !== trackId));
   };
 
-  const formatTime = (millis: number) => {
-    const totalSeconds = Math.floor(millis / 1000);
+  const formatTime = (seconds: number) => {
+    const totalSeconds = Math.floor(seconds);
     const minutes = Math.floor(totalSeconds / 60);
-    const seconds = totalSeconds % 60;
-    return `${minutes}:${seconds.toString().padStart(2, '0')}`;
+    const secs = totalSeconds % 60;
+    return `${minutes}:${secs.toString().padStart(2, '0')}`;
   };
+
+  const position = isSeeking ? seekPosition : (status?.currentTime || 0);
+  const duration = status?.duration || 0;
+  const isPlaying = status?.playing || false;
 
   const renderTrackItem = ({ item }: { item: AudioFile }) => {
     const isCurrentTrack = currentTrack?.id === item.id;
@@ -324,7 +296,7 @@ export default function AudioPlayer() {
               }}
               onValueChange={(value) => {
                 if (isSeeking) {
-                  setPosition(value);
+                  setSeekPosition(value);
                 }
               }}
             />
@@ -497,10 +469,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingTop: 20,
     paddingBottom: Platform.OS === 'ios' ? 34 : 20,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: -4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 8,
     elevation: 20,
   },
   nowPlaying: {
